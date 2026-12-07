@@ -7,6 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Gaegu:wght@400;700&family=Noto+Sans+KR:wght@400;500;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <style>
     :root {
       --bg-cream: #fdf7ea;
@@ -563,9 +565,13 @@
 
       <div id="teacher-qr-section" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px;align-items:center;margin-top:8px;">
         <div style="display:flex;flex-direction:column;align-items:center;gap:10px;background:var(--bg-soft);border:2px solid var(--border-warm);border-radius:18px;padding:16px;">
-          <canvas id="teacher-qr-canvas" width="210" height="210" style="border:2px solid var(--border-warm);border-radius:14px;background:#ffffff;"></canvas>
+          <div id="teacher-qr-box" style="width:220px;height:220px;padding:10px;border:2px solid var(--border-warm);border-radius:14px;background:#ffffff;display:flex;align-items:center;justify-content:center;"></div>
+          <div id="teacher-sync-badge" style="font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px;background:#d8f3dc;color:#1b4332;border:1.5px solid var(--accent-green);">🟢 실시간 학급 연결 준비 중...</div>
           <div style="font-size:13px;font-weight:800;">현재 학급 코드: <span id="teacher-join-code" style="color:var(--accent-green-dark);font-size:16px;"></span></div>
           <div id="teacher-join-url-preview" style="font-size:11px;color:var(--ink-sub);word-break:break-all;text-align:center;"></div>
+          <div id="teacher-local-url-warn" class="hidden" style="font-size:11.5px;color:#991b1b;background:#fee2e2;border:1.5px solid #f87171;border-radius:10px;padding:8px 10px;text-align:left;">
+            ⚠️ 현재 주소가 내 컴퓨터 임시 파일(file:// 또는 blob:)이라 다른 기기 스마트폰 카메라로 열면 페이지가 열리지 않을 수 있어요. 실제 웹 주소(https://)로 올린 뒤 QR을 띄우거나 [코드 복사]로 입장 코드를 안내해주세요!
+          </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
             <button id="btn-copy-join-code" type="button" class="btn">📋 코드 복사</button>
             <button id="btn-copy-join-link" type="button" class="btn">🔗 접속 링크 복사</button>
@@ -613,7 +619,10 @@
   <section id="overview-view" class="wrap overview-wrap">
     <div class="overview-head">
       <div>
-        <h2 style="margin:0;font-size:20px;font-weight:800;">우리 반 전시관 둘러보기</h2>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:20px;font-weight:800;">우리 반 전시관 둘러보기</h2>
+          <span id="student-sync-badge" style="font-size:11.5px;font-weight:800;padding:3px 9px;border-radius:999px;background:#f7efe0;color:#7a6350;border:1.5px solid var(--border-warm);">⏳ 학급 연결 확인 중</span>
+        </div>
         <p style="margin:4px 0 0;font-size:13px;color:var(--ink-sub);">작가로 등록하면 친구들의 방을 구경하고 방명록에 느낀 점을 남길 수 있어요.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -898,20 +907,35 @@
       return 'CLASS-' + num;
     }
 
-    function buildClassInvitePayload(classCode) {
-      const code = String(classCode || '').trim().toUpperCase();
+    function getShareableBaseUrl() {
       try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('class', code);
-        url.searchParams.set('mode', 'student');
-        if (url.protocol === 'http:' || url.protocol === 'https:') {
-          return url.toString();
+        const href = window.location.href;
+        if (href && !href.startsWith('about:') && !href.startsWith('blob:')) {
+          const url = new URL(href);
+          if (url.protocol === 'http:' || url.protocol === 'https:') {
+            return url;
+          }
+        }
+        if (window.parent && window.parent !== window) {
+          const pHref = window.parent.location.href;
+          const pUrl = new URL(pHref);
+          if (pUrl.protocol === 'http:' || pUrl.protocol === 'https:') {
+            return pUrl;
+          }
         }
       } catch (_) {}
-      return JSON.stringify({
-        type: 'our_class_museum_invite',
-        classCode: code
-      });
+      return null;
+    }
+
+    function buildClassInvitePayload(classCode) {
+      const code = String(classCode || '').trim().toUpperCase();
+      const baseUrl = getShareableBaseUrl();
+      if (baseUrl) {
+        baseUrl.searchParams.set('class', code);
+        baseUrl.searchParams.set('mode', 'student');
+        return baseUrl.toString();
+      }
+      return code;
     }
 
     function extractClassCode(rawText) {
@@ -930,17 +954,27 @@
     }
 
     function getUrlEntryParams() {
+      const searchSources = [];
+      try { searchSources.push(window.location.search); } catch (_) {}
       try {
-        const params = new URLSearchParams(window.location.search);
-        const urlClass = params.get('class');
-        const urlMode = params.get('mode');
-        return {
-          classCode: urlClass ? String(urlClass).trim().toUpperCase() : '',
-          isStudentLink: Boolean(urlClass) || urlMode === 'student'
-        };
-      } catch (_) {
-        return { classCode: '', isStudentLink: false };
+        if (window.parent && window.parent !== window) {
+          searchSources.push(window.parent.location.search);
+        }
+      } catch (_) {}
+      for (let i = 0; i < searchSources.length; i++) {
+        try {
+          const params = new URLSearchParams(searchSources[i]);
+          const urlClass = params.get('class');
+          const urlMode = params.get('mode');
+          if (urlClass || urlMode === 'student') {
+            return {
+              classCode: urlClass ? String(urlClass).trim().toUpperCase() : '',
+              isStudentLink: Boolean(urlClass) || urlMode === 'student'
+            };
+          }
+        } catch (_) {}
       }
+      return { classCode: '', isStudentLink: false };
     }
 
     function loadData() {
@@ -999,12 +1033,199 @@
     let appState = loadData();
     let channel = null;
     let isSyncing = false;
+    let peerInstance = null;
+    let peerActiveKey = '';
+    let teacherConns = new Map();
+    let studentHostConn = null;
+    let syncStatusText = '연결 대기 중';
+    let syncConnected = false;
 
     // 작품 모달 임시 상태
     let editingArtIndex = null;
     let draftArtDataUrl = '';
     let draftArtFrame = 'wood';
     let currentQrText = '';
+
+    function codeToPeerId(classCode) {
+      const bytes = Array.from(new TextEncoder().encode(String(classCode || '').trim().toUpperCase()));
+      const hex = bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+      return 'our-class-art-museum-host-' + (hex || 'default');
+    }
+
+    function updateSyncBadges() {
+      const tBadge = document.getElementById('teacher-sync-badge');
+      const sBadge = document.getElementById('student-sync-badge');
+      if (tBadge) {
+        tBadge.textContent = syncConnected
+          ? '🟢 실시간 연동 중 (접속 학생 ' + teacherConns.size + '명)'
+          : '🟡 ' + syncStatusText;
+      }
+      if (sBadge) {
+        sBadge.textContent = syncConnected
+          ? '🟢 교사 화면과 실시간 연동됨'
+          : '🟡 ' + syncStatusText;
+      }
+    }
+
+    function pushRoomsToNetwork() {
+      if (!appState.classCode) return;
+      const payload = {
+        type: 'rooms_sync',
+        classCode: appState.classCode,
+        rooms: appState.rooms
+      };
+      if (appState.role === 'teacher' && !appState.studentLocked) {
+        teacherConns.forEach((conn) => {
+          if (conn && conn.open) {
+            try { conn.send(payload); } catch (_) {}
+          }
+        });
+      } else if (studentHostConn && studentHostConn.open) {
+        try { studentHostConn.send(payload); } catch (_) {}
+      }
+    }
+
+    function ensurePeerSync() {
+      if (typeof Peer === 'undefined') {
+        syncStatusText = '오프라인 모드 (같은 기기 탭 연동)';
+        updateSyncBadges();
+        return;
+      }
+      const code = String(appState.classCode || '').trim().toUpperCase();
+      if (!code) return;
+
+      const isTeacherHost = appState.role === 'teacher' && !appState.studentLocked;
+      if (!isTeacherHost && !appState.studentVerified) return;
+
+      const desiredKey = (isTeacherHost ? 'H:' : 'S:') + code;
+      if (peerInstance && peerActiveKey === desiredKey && !peerInstance.destroyed) {
+        if (!isTeacherHost && (!studentHostConn || !studentHostConn.open)) {
+          connectStudentToHost(code);
+        }
+        return;
+      }
+
+      if (peerInstance) {
+        try { peerInstance.destroy(); } catch (_) {}
+        peerInstance = null;
+      }
+      teacherConns.clear();
+      studentHostConn = null;
+      peerActiveKey = desiredKey;
+      syncConnected = false;
+      syncStatusText = isTeacherHost ? '학급 방 여는 중...' : '교사 화면 찾는 중...';
+      updateSyncBadges();
+
+      const hostId = codeToPeerId(code);
+      try {
+        peerInstance = isTeacherHost ? new Peer(hostId) : new Peer();
+      } catch (_) {
+        syncStatusText = '연결 초기화 실패';
+        updateSyncBadges();
+        return;
+      }
+
+      peerInstance.on('open', () => {
+        if (isTeacherHost) {
+          syncConnected = true;
+          syncStatusText = '학급 방 열림';
+          updateSyncBadges();
+        } else {
+          connectStudentToHost(code);
+        }
+      });
+
+      if (isTeacherHost) {
+        peerInstance.on('connection', (conn) => {
+          teacherConns.set(conn.peer, conn);
+          conn.on('open', () => {
+            updateSyncBadges();
+            try {
+              conn.send({
+                type: 'rooms_sync',
+                classCode: appState.classCode,
+                rooms: appState.rooms
+              });
+            } catch (_) {}
+          });
+          conn.on('data', (data) => {
+            if (!data || data.type !== 'rooms_sync' || !Array.isArray(data.rooms)) return;
+            isSyncing = true;
+            appState.rooms = mergeRooms(appState.rooms, data.rooms);
+            if (!appState.activeRoomId && appState.rooms[0]) appState.activeRoomId = appState.rooms[0].id;
+            saveData(true);
+            render();
+            isSyncing = false;
+
+            // 다른 모든 학생에게도 최신 전시관 목록 전파
+            teacherConns.forEach((other) => {
+              if (other && other.open && other.peer !== conn.peer) {
+                try {
+                  other.send({
+                    type: 'rooms_sync',
+                    classCode: appState.classCode,
+                    rooms: appState.rooms
+                  });
+                } catch (_) {}
+              }
+            });
+          });
+          conn.on('close', () => {
+            teacherConns.delete(conn.peer);
+            updateSyncBadges();
+          });
+        });
+      }
+
+      peerInstance.on('error', () => {
+        syncConnected = false;
+        syncStatusText = isTeacherHost
+          ? '같은 학급 코드가 이미 열려 있어요'
+          : '교사 화면이 열려 있는지 확인 중...';
+        updateSyncBadges();
+        if (!isTeacherHost) {
+          setTimeout(() => {
+            if (peerActiveKey === desiredKey) connectStudentToHost(code);
+          }, 3000);
+        }
+      });
+    }
+
+    function connectStudentToHost(code) {
+      if (!peerInstance || peerInstance.destroyed || peerInstance.disconnected) return;
+      const hostId = codeToPeerId(code);
+      try {
+        const conn = peerInstance.connect(hostId, { reliable: true });
+        studentHostConn = conn;
+        conn.on('open', () => {
+          syncConnected = true;
+          syncStatusText = '연동 완료';
+          updateSyncBadges();
+          try {
+            conn.send({
+              type: 'rooms_sync',
+              classCode: appState.classCode,
+              rooms: appState.rooms
+            });
+          } catch (_) {}
+        });
+        conn.on('data', (data) => {
+          if (!data || data.type !== 'rooms_sync' || !Array.isArray(data.rooms)) return;
+          isSyncing = true;
+          appState.rooms = mergeRooms(appState.rooms, data.rooms);
+          if (!appState.activeRoomId && appState.rooms[0]) appState.activeRoomId = appState.rooms[0].id;
+          saveData(false);
+          render();
+          isSyncing = false;
+        });
+        conn.on('close', () => {
+          syncConnected = false;
+          syncStatusText = '재연결 시도 중...';
+          updateSyncBadges();
+          setTimeout(() => connectStudentToHost(code), 3000);
+        });
+      } catch (_) {}
+    }
 
     function getActiveRoom() {
       return appState.rooms.find((r) => r.id === appState.activeRoomId) || null;
@@ -1027,14 +1248,17 @@
       } catch (_) {
         toast('저장 용량이 가득 찼어요. .json으로 저장해주세요.');
       }
-      if (broadcast !== false && !isSyncing && channel) {
-        try {
-          channel.postMessage({
-            sender: TAB_ID,
-            classCode: appState.classCode,
-            rooms: appState.rooms
-          });
-        } catch (_) {}
+      if (broadcast !== false && !isSyncing) {
+        if (channel) {
+          try {
+            channel.postMessage({
+              sender: TAB_ID,
+              classCode: appState.classCode,
+              rooms: appState.rooms
+            });
+          } catch (_) {}
+        }
+        pushRoomsToNetwork();
       }
     }
 
@@ -1275,51 +1499,70 @@
         }
       }
 
-      // Format bits for L + mask 0
-      const fmtVal = 0x77c4;
+      const fmt = 0x77c4;
       for (let i = 0; i < 15; i++) {
-        const b = (fmtVal >> (14 - i)) & 1;
-        const a = [
-          [0, 8], [1, 8], [2, 8], [3, 8], [4, 8], [5, 8], [7, 8], [8, 8],
-          [8, 7], [8, 5], [8, 4], [8, 3], [8, 2], [8, 1], [8, 0]
-        ][i];
-        grid[a[0]][a[1]] = b;
+        const bit = (fmt >> i) & 1;
+        if (i < 6) grid[i][8] = bit;
+        else if (i < 8) grid[i + 1][8] = bit;
+        else grid[size - 15 + i][8] = bit;
+
+        if (i < 8) grid[8][size - 1 - i] = bit;
+        else if (i < 9) grid[8][15 - i] = bit;
+        else grid[8][14 - i] = bit;
       }
-      for (let i = 0; i < 8; i++) grid[8][size - 1 - i] = (fmtVal >> (14 - i)) & 1;
-      for (let i = 8; i < 15; i++) grid[size - 15 + i][8] = (fmtVal >> (14 - i)) & 1;
 
       return { size, grid };
     }
 
-    function drawQr(canvas, text) {
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      const qr = buildSimpleQrMatrix(text);
-      if (!qr) {
-        ctx.fillStyle = '#7a6350';
-        ctx.font = 'bold 13px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('데이터가 커서 QR 대신', canvas.width / 2, canvas.height / 2 - 8);
-        ctx.fillText('아래 [코드 복사]를 이용해주세요', canvas.width / 2, canvas.height / 2 + 12);
-        return;
-      }
-      const pad = 3;
-      const total = qr.size + pad * 2;
-      const cell = Math.max(1, Math.floor(canvas.width / total));
-      const ox = Math.floor((canvas.width - cell * total) / 2);
-      const oy = Math.floor((canvas.height - cell * total) / 2);
-      ctx.fillStyle = '#221b16';
-      for (let r = 0; r < qr.size; r++) {
-        for (let c = 0; c < qr.size; c++) {
-          if (qr.grid[r][c]) {
-            ctx.fillRect(ox + (c + pad) * cell, oy + (r + pad) * cell, cell, cell);
+    function drawQr(targetEl, text) {
+      if (!targetEl) return;
+      if (targetEl.tagName === 'CANVAS') {
+        const ctx = targetEl.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetEl.width, targetEl.height);
+        const qr = buildSimpleQrMatrix(text);
+        if (!qr) return;
+        const pad = 3;
+        const total = qr.size + pad * 2;
+        const cell = Math.max(1, Math.floor(targetEl.width / total));
+        const ox = Math.floor((targetEl.width - cell * total) / 2);
+        const oy = Math.floor((targetEl.height - cell * total) / 2);
+        ctx.fillStyle = '#000000';
+        for (let r = 0; r < qr.size; r++) {
+          for (let c = 0; c < qr.size; c++) {
+            if (qr.grid[r][c]) {
+              ctx.fillRect(ox + (c + pad) * cell, oy + (r + pad) * cell, cell, cell);
+            }
           }
         }
+        return;
       }
+
+      targetEl.innerHTML = '';
+      if (typeof QRCode !== 'undefined') {
+        try {
+          new QRCode(targetEl, {
+            text: String(text || ''),
+            width: 196,
+            height: 196,
+            colorDark: '#000000',
+            colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel.M
+          });
+          return;
+        } catch (_) {}
+      }
+      const fallbackCanvas = document.createElement('canvas');
+      fallbackCanvas.width = 196;
+      fallbackCanvas.height = 196;
+      targetEl.appendChild(fallbackCanvas);
+      drawQr(fallbackCanvas, text);
     }
 
     function render() {
+      ensurePeerSync();
+      updateSyncBadges();
+
       const teacherBtn = document.getElementById('btn-mode-teacher');
       const studentBtn = document.getElementById('btn-mode-student');
       const overviewBtn = document.getElementById('btn-overview');
@@ -1390,12 +1633,17 @@
       } else {
         qrSection.classList.remove('hidden');
         const invitePayload = buildClassInvitePayload(appState.classCode);
+        const isHttpUrl = invitePayload.startsWith('http://') || invitePayload.startsWith('https://');
         document.getElementById('teacher-join-code').textContent = appState.classCode;
         const urlPreview = document.getElementById('teacher-join-url-preview');
         if (urlPreview) {
-          urlPreview.textContent = invitePayload.startsWith('http') ? invitePayload : '';
+          urlPreview.textContent = isHttpUrl ? invitePayload : '입장 코드: ' + invitePayload;
         }
-        drawQr(document.getElementById('teacher-qr-canvas'), invitePayload);
+        const warnEl = document.getElementById('teacher-local-url-warn');
+        if (warnEl) {
+          warnEl.classList.toggle('hidden', isHttpUrl);
+        }
+        drawQr(document.getElementById('teacher-qr-box'), invitePayload);
       }
 
       document.getElementById('teacher-room-count').textContent = String(appState.rooms.length);
@@ -1751,8 +1999,13 @@
       });
 
       on('btn-save-teacher-qr', 'click', () => {
+        const box = document.getElementById('teacher-qr-box');
+        const img = box ? box.querySelector('img') : null;
+        const canvas = box ? box.querySelector('canvas') : null;
+        const dataUrl = (img && img.src) ? img.src : (canvas ? canvas.toDataURL('image/png') : '');
+        if (!dataUrl) return;
         const a = document.createElement('a');
-        a.href = document.getElementById('teacher-qr-canvas').toDataURL('image/png');
+        a.href = dataUrl;
         a.download = '우리반_입장_QR_' + appState.classCode + '.png';
         document.body.appendChild(a);
         a.click();
